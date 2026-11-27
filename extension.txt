@@ -9,7 +9,7 @@ The draw language gains two constructors, without changing Point, Line, or Path:
 SelfDraw() is the only allowed source. n_circles must be an Int in 1...100
 (Gleam labelled fields use a colon, n_circles: 100). A successful program
 that returns FourierCircles is not turned into Path geometry yet; instead the
-UI offers Draw Shape! to the left of the drawing-name menu.
+UI offers a "Draw Shape!" button to the left of the drawing-name menu.
 
 Click Draw Shape! and the canvas waits for a stroke. Drawing with the mouse
 (or a stylus) records world-space points. On mouse-up the control splits into
@@ -22,3 +22,6 @@ runs the epicycle animation. The shape slider (1–100 in this mode) chooses
 how many circles to show; speed is the animation rate. Auto-reset on a
 successful edit starts the Draw Shape! flow again. Errors hide the extra
 buttons and draw nothing.
+
+Additionally, the FourierCircles animation, unlike other animations, run forever.
+And there is a smooth fading animation so that the experience is pleasing to the eye.
