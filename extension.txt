@@ -1,0 +1,24 @@
+Fourier circles from a mouse-drawn shape.
+
+The draw language gains two constructors, without changing Point, Line, or Path:
+
+  fn draw(shape_slider: Int) -> List(Path) {
+    FourierCircles(SelfDraw(), n_circles: 100)
+  }
+
+SelfDraw() is the only allowed source. n_circles must be an Int in 1...100
+(Gleam labelled fields use a colon, n_circles: 100). A successful program
+that returns FourierCircles is not turned into Path geometry yet; instead the
+UI offers Draw Shape! to the left of the drawing-name menu.
+
+Click Draw Shape! and the canvas waits for a stroke. Drawing with the mouse
+(or a stylus) records world-space points. On mouse-up the control splits into
+Redraw and Analyze. Redraw returns to Draw Shape!. Analyze runs a discrete
+Fourier transform on the stroke (resampled, then epicycles ordered by
+amplitude) in the same frames that fade the stroke to zero, so the fade is a
+progress bar. When it finishes, Analyze becomes the italic label
+"Analyzed, press Play" with no button outline; Redraw remains. Play then
+runs the epicycle animation. The shape slider (1–100 in this mode) chooses
+how many circles to show; speed is the animation rate. Auto-reset on a
+successful edit starts the Draw Shape! flow again. Errors hide the extra
+buttons and draw nothing.

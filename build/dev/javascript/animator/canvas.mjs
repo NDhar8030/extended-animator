@@ -1,0 +1,479 @@
+// The canvas animation loop. The renderer is kept out of Lustre's virtual DOM:
+// Gleam computes the full curve of every path once (whenever the code or
+// `shape_slider` changes) and pushes it here via `setDrawing`. A single
+// requestAnimationFrame loop owns the clock and, each frame, reveals a growing
+// prefix of the precomputed points straight to the 2D context. So per frame
+// there is no geometry work and no vdom diffing — just canvas strokes — which
+// is what lets many paths animate at high frames per second.
+//
+// Values cross the Gleam/JS boundary directly — no JSON: a Gleam record arrives
+// as an object with named fields, and a Gleam list is iterable.
+
+
+let canvas = null;
+let ctx = null;
+// { paths: [{ pts: Float64Array [x0,y0,...], thickness, color, start, end }] }
+let drawing = null;
+let rate = 1; // a multiple of normal speed; negative plays the drawing backward
+let clock = 0; // the drawing's time, in tenths of a second, in [0, endClock]
+let lastTs = 0;
+let running = false;
+let framesWithoutCanvas = 0;
+
+// "paths" | "sketch" | "fourier"
+let mode = "paths";
+let sketchPts = [];
+let sketchOpacity = 1;
+let sketching = false;
+let onStrokeDone = null;
+let circleCount = 10;
+let fourier = null; // { coeffs: [{amp, phase, freq}], duration }
+let fourierTrail = [];
+let analyzeCancel = 0;
+
+const TENTHS_PER_SECOND = 10;
+// How many frames (about 10 seconds' worth) to wait for the canvas to appear
+// before reporting that it hasn't.
+const MAX_FRAMES_WITHOUT_CANVAS = 600;
+
+// Replace the drawing being animated. `pathList` is the List(RenderPath) built
+// by render.gleam; each path's points are packed into a flat Float64Array so
+// the per-frame draw loop touches only contiguous numbers.
+export function setDrawing(pathList) {
+  const paths = [];
+  for (const p of pathList) {
+    const flat = [];
+    for (const q of p.points) flat.push(q.x, q.y);
+    paths.push({
+      pts: new Float64Array(flat),
+      thickness: p.thickness,
+      color: p.color,
+      start: p.start,
+      end: p.end,
+    });
+  }
+  // Keep the current clock across drawing swaps: dragging the shape slider on an
+  // already-finished drawing shows the new shape complete, rather than restarting.
+  // `endClock` is the moment the last path finishes drawing, past which the frame
+  // loop holds time still (see frame).
+  mode = "paths";
+  fourier = null;
+  sketchPts = [];
+  sketchOpacity = 1;
+  drawing = { paths, endClock: drawingEndClock(paths) };
+  ensureLoop();
+}
+
+function ensureLoop() {
+  if (!running) {
+    running = true;
+    lastTs = performance.now();
+    requestAnimationFrame(frame);
+  }
+}
+
+// The clock at which every path has fully drawn — the largest per-path finish
+// time (u = 1). A path finishes at its `end` time, or right at `start` when it
+// has no positive duration (end ≤ start, an instant path). An empty drawing
+// has nothing to finish, so time runs on unbounded (Infinity).
+function drawingEndClock(paths) {
+  let end = Infinity;
+  for (const p of paths) {
+    const finish = Math.max(p.start, p.end);
+    end = end === Infinity ? finish : Math.max(end, finish);
+  }
+  return end;
+}
+
+export function setSpeed(r) {
+  rate = r;
+}
+
+// Jump the animation back to the start (empty canvas).
+export function resetClock() {
+  clock = 0;
+  fourierTrail = [];
+}
+
+function frame(ts) {
+  // Cap dt so a backgrounded/paused tab can't jump the clock far ahead.
+  const dt = Math.min((ts - lastTs) / 1000, 0.1);
+  lastTs = ts;
+  // The clock runs forward, each path drawing in over its window and then
+  // staying; there is no loop back to an empty canvas. It is bounded at both
+  // ends: reverse rewinds only as far as the start (0), and forward stops the
+  // instant the last path has fully drawn (endClock), so time never runs on past
+  // a finished drawing.
+  clock += dt * rate * TENTHS_PER_SECOND;
+  const end =
+    mode === "fourier" && fourier
+      ? fourier.duration
+      : drawing
+        ? drawing.endClock
+        : 0;
+  clock = clamp(clock, 0, end);
+  render();
+  requestAnimationFrame(frame);
+}
+
+// Match the backing store to the element's CSS size (× device pixel ratio) so
+// the drawing stays crisp; only touched when the size actually changes.
+function ensureSize() {
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.round(canvas.clientWidth * dpr);
+  const h = Math.round(canvas.clientHeight * dpr);
+  if (w > 0 && h > 0 && (canvas.width !== w || canvas.height !== h)) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+}
+
+// Find the page's canvas, which Lustre can add to the page after the first drawing
+// arrives. Returns whether it is there.
+function findCanvas() {
+  const el = document.getElementById("animation-canvas");
+  if (!el) {
+    framesWithoutCanvas += 1;
+    if (framesWithoutCanvas === MAX_FRAMES_WITHOUT_CANVAS) {
+      console.error('The page has no <canvas id="animation-canvas"> element to draw on.');
+    }
+    return false;
+  }
+  if (el !== canvas) {
+    canvas = el;
+    ctx = canvas.getContext("2d");
+  }
+  return true;
+}
+
+function render() {
+  if (!findCanvas()) return;
+  ensureSize();
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  // Draw functions work in a 0..1000 world centred on the origin: scale it to
+  // fill the canvas and translate (0, 0) to the middle, so positive coordinates
+  // run toward the bottom-right corner.
+  ctx.setTransform(w / 1000, 0, 0, h / 1000, w / 2, h / 2);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  if (mode === "fourier" && fourier) {
+    drawFourier();
+  } else if (drawing) {
+    for (const p of drawing.paths) {
+      // Each path is revealed by a parameter u ∈ [0, 1] that advances at a steady
+      // rate. A path is complete once u reaches 1.
+      const u = penU(p);
+      // `u` clamps to 0 both before a path starts and at the very instant it
+      // does, so it can't tell "not yet" from "just begun". Gate on the start
+      // time instead, so a just-begun path is shown at rest at u = 0
+      // rather than staying hidden until the clock advances.
+      if (clock >= p.start) {
+        drawUpToU(p, u);
+      }
+    }
+  }
+  if (sketchPts.length >= 2 && sketchOpacity > 0) {
+    ctx.beginPath();
+    ctx.moveTo(sketchPts[0].x, sketchPts[0].y);
+    for (let i = 1; i < sketchPts.length; i++) {
+      ctx.lineTo(sketchPts[i].x, sketchPts[i].y);
+    }
+    ctx.globalAlpha = sketchOpacity;
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "#e8d8b0";
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+}
+
+// How much of a path is revealed now: its parameter u ∈ [0, 1], advancing
+// linearly from its start time to its end time — 0 before it starts, 1 once
+// done. A path with no positive duration (end ≤ start) appears complete the
+// moment it starts.
+function penU(p) {
+  const duration = p.end - p.start;
+  if (duration <= 0) return clock >= p.start ? 1 : 0;
+  const u = (clock - p.start) / duration;
+  return u < 0 ? 0 : u > 1 ? 1 : u;
+}
+
+function clamp(x, lo, hi) {
+  return x < lo ? lo : x > hi ? hi : x;
+}
+
+// Stroke the first `u` fraction of a path's polyline, interpolating the final
+// partial segment so the curve reveals smoothly rather than a vertex at a time.
+function drawUpToU(p, u) {
+  const pts = p.pts;
+  const count = pts.length / 2;
+  if (count < 2) return;
+  const segs = count - 1;
+  const f = u * segs;
+  const k = Math.min(segs, Math.floor(f));
+  ctx.beginPath();
+  ctx.moveTo(pts[0], pts[1]);
+  for (let i = 1; i <= k; i++) ctx.lineTo(pts[2 * i], pts[2 * i + 1]);
+  const frac = f - k;
+  if (k < segs && frac > 0) {
+    const ax = pts[2 * k];
+    const ay = pts[2 * k + 1];
+    const bx = pts[2 * k + 2];
+    const by = pts[2 * k + 3];
+    ctx.lineTo(ax + (bx - ax) * frac, ay + (by - ay) * frac);
+  }
+  ctx.lineWidth = p.thickness;
+  ctx.strokeStyle = p.color;
+  ctx.stroke();
+}
+
+// ── Mouse sketch + Fourier epicycles ──────────────────────────────────────────
+
+function worldFromEvent(e) {
+  const r = canvas.getBoundingClientRect();
+  const w = r.width || 1;
+  const h = r.height || 1;
+  return {
+    x: ((e.clientX - r.left) / w) * 1000 - 500,
+    y: ((e.clientY - r.top) / h) * 1000 - 500,
+  };
+}
+
+function onPointerDown(e) {
+  if (mode !== "sketch") return;
+  e.preventDefault();
+  sketchPts = [worldFromEvent(e)];
+  sketching = true;
+  if (canvas.setPointerCapture && e.pointerId != null) {
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch {
+      // synthetic events may not support capture
+    }
+  }
+}
+
+function onPointerMove(e) {
+  if (!sketching) return;
+  e.preventDefault();
+  const p = worldFromEvent(e);
+  const last = sketchPts[sketchPts.length - 1];
+  if (!last || (p.x - last.x) ** 2 + (p.y - last.y) ** 2 > 1) {
+    sketchPts.push(p);
+  }
+}
+
+function finishStroke(e) {
+  if (!sketching) return;
+  if (e) e.preventDefault();
+  sketching = false;
+  if (e && canvas.releasePointerCapture && e.pointerId != null) {
+    try {
+      canvas.releasePointerCapture(e.pointerId);
+    } catch {
+      // already released
+    }
+  }
+  if (sketchPts.length >= 2 && onStrokeDone) onStrokeDone();
+}
+
+function bindCanvasSketch(el) {
+  el.style.touchAction = "none";
+  el.addEventListener("pointerdown", onPointerDown);
+  el.addEventListener("pointermove", onPointerMove);
+  el.addEventListener("pointerup", finishStroke);
+  el.addEventListener("pointercancel", finishStroke);
+  el.addEventListener("mousedown", onPointerDown);
+  el.addEventListener("mousemove", onPointerMove);
+  el.addEventListener("mouseup", finishStroke);
+}
+
+function unbindCanvasSketch(el) {
+  el.style.touchAction = "";
+  el.removeEventListener("pointerdown", onPointerDown);
+  el.removeEventListener("pointermove", onPointerMove);
+  el.removeEventListener("pointerup", finishStroke);
+  el.removeEventListener("pointercancel", finishStroke);
+  el.removeEventListener("mousedown", onPointerDown);
+  el.removeEventListener("mousemove", onPointerMove);
+  el.removeEventListener("mouseup", finishStroke);
+}
+
+function attachSketch() {
+  if (!findCanvas()) return;
+  bindCanvasSketch(canvas);
+}
+
+function detachSketch() {
+  const el = document.getElementById("animation-canvas") || canvas;
+  if (el) unbindCanvasSketch(el);
+}
+
+export function beginUserSketch(onDone) {
+  analyzeCancel += 1;
+  detachSketch();
+  mode = "sketch";
+  sketchPts = [];
+  sketchOpacity = 1;
+  sketching = false;
+  fourier = null;
+  fourierTrail = [];
+  clock = 0;
+  drawing = { paths: [], endClock: 0 };
+  onStrokeDone = onDone;
+  // Wait a frame so Lustre can patch the canvas (class="sketching") first.
+  requestAnimationFrame(() => {
+    attachSketch();
+    ensureLoop();
+  });
+}
+
+export function cancelSketch() {
+  analyzeCancel += 1;
+  detachSketch();
+  sketching = false;
+  sketchPts = [];
+  sketchOpacity = 1;
+  fourier = null;
+  fourierTrail = [];
+  onStrokeDone = null;
+  mode = "paths";
+  drawing = { paths: [], endClock: 0 };
+}
+
+export function setSketchOpacity(o) {
+  sketchOpacity = o;
+}
+
+export function setFourierCircleCount(n) {
+  circleCount = Math.max(1, Math.min(100, n | 0));
+}
+
+export function analyzeSketch(onProgress, onDone) {
+  detachSketch();
+  const pts = sketchPts.slice();
+  const token = ++analyzeCancel;
+  if (pts.length < 2) {
+    onProgress(1);
+    onDone();
+    return;
+  }
+  const N = 256;
+  const samples = resampleClosed(pts, N);
+  const coeffs = new Array(N);
+  let k = 0;
+  function step() {
+    if (token !== analyzeCancel) return;
+    const batch = 8;
+    for (let i = 0; i < batch && k < N; i++, k++) {
+      coeffs[k] = dftCoeff(samples, k, N);
+    }
+    const p = k / N;
+    sketchOpacity = 1 - p;
+    onProgress(p);
+    if (k < N) {
+      requestAnimationFrame(step);
+    } else {
+      coeffs.sort((a, b) => b.amp - a.amp);
+      fourier = { coeffs, duration: 80 };
+      fourierTrail = [];
+      clock = 0;
+      mode = "fourier";
+      drawing = { paths: [], endClock: 80 };
+      sketchOpacity = 0;
+      onProgress(1);
+      onDone();
+    }
+  }
+  requestAnimationFrame(step);
+}
+
+function resampleClosed(pts, n) {
+  const closed = pts.concat([pts[0]]);
+  const dist = [0];
+  for (let i = 1; i < closed.length; i++) {
+    const dx = closed[i].x - closed[i - 1].x;
+    const dy = closed[i].y - closed[i - 1].y;
+    dist.push(dist[i - 1] + Math.hypot(dx, dy));
+  }
+  const total = dist[dist.length - 1] || 1;
+  const out = [];
+  let j = 0;
+  for (let i = 0; i < n; i++) {
+    const t = (i / n) * total;
+    while (j < dist.length - 2 && dist[j + 1] < t) j++;
+    const span = dist[j + 1] - dist[j] || 1;
+    const u = (t - dist[j]) / span;
+    out.push({
+      x: closed[j].x + (closed[j + 1].x - closed[j].x) * u,
+      y: closed[j].y + (closed[j + 1].y - closed[j].y) * u,
+    });
+  }
+  return out;
+}
+
+function dftCoeff(samples, k, n) {
+  let re = 0;
+  let im = 0;
+  for (let t = 0; t < n; t++) {
+    const ang = (-2 * Math.PI * k * t) / n;
+    const c = Math.cos(ang);
+    const s = Math.sin(ang);
+    re += samples[t].x * c - samples[t].y * s;
+    im += samples[t].x * s + samples[t].y * c;
+  }
+  re /= n;
+  im /= n;
+  const freq = k > n / 2 ? k - n : k;
+  return { re, im, freq, amp: Math.hypot(re, im), phase: Math.atan2(im, re) };
+}
+
+function drawFourier() {
+  const t = fourier.duration > 0 ? clock / fourier.duration : 0;
+  const nShow = Math.min(circleCount, fourier.coeffs.length);
+  let x = 0;
+  let y = 0;
+  ctx.strokeStyle = "#6a6aaa";
+  ctx.lineWidth = 1;
+  for (let i = 0; i < nShow; i++) {
+    const c = fourier.coeffs[i];
+    if (c.amp < 0.4) continue;
+    ctx.beginPath();
+    ctx.arc(x, y, c.amp, 0, Math.PI * 2);
+    ctx.stroke();
+    const ang = 2 * Math.PI * c.freq * t + c.phase;
+    const nx = x + c.amp * Math.cos(ang);
+    const ny = y + c.amp * Math.sin(ang);
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(nx, ny);
+    ctx.strokeStyle = "#b8a888";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.strokeStyle = "#6a6aaa";
+    ctx.lineWidth = 1;
+    x = nx;
+    y = ny;
+  }
+  if (rate !== 0 || fourierTrail.length === 0) {
+    const last = fourierTrail[fourierTrail.length - 1];
+    if (!last || last.x !== x || last.y !== y) fourierTrail.push({ x, y });
+  }
+  if (fourierTrail.length >= 2) {
+    ctx.beginPath();
+    ctx.moveTo(fourierTrail[0].x, fourierTrail[0].y);
+    for (let i = 1; i < fourierTrail.length; i++) {
+      ctx.lineTo(fourierTrail[i].x, fourierTrail[i].y);
+    }
+    ctx.strokeStyle = "#d4c5a0";
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.arc(x, y, 3, 0, Math.PI * 2);
+  ctx.fillStyle = "#e8d8b0";
+  ctx.fill();
+}
+
