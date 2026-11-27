@@ -28,7 +28,12 @@ let sketching = false;
 let onStrokeDone = null;
 let circleCount = 10;
 let fourier = null; // { coeffs: [{amp, phase, freq}], duration }
-let fourierTrail = [];
+// Screen-space trail buffer: continuous strokes fade as a bitmap so the path
+// stays a solid line (per-segment alpha looked dotted).
+let trailCanvas = null;
+let trailCtx = null;
+let trailTip = null; // last tip in world coords, or null
+let lastFrameDt = 0;
 let analyzeCancel = 0;
 
 const TENTHS_PER_SECOND = 10;
@@ -92,26 +97,55 @@ export function setSpeed(r) {
 // Jump the animation back to the start (empty canvas).
 export function resetClock() {
   clock = 0;
-  fourierTrail = [];
+  clearTrailBuffer();
+}
+
+function clearTrailBuffer() {
+  trailTip = null;
+  if (trailCtx && trailCanvas) {
+    trailCtx.setTransform(1, 0, 0, 1, 0, 0);
+    trailCtx.clearRect(0, 0, trailCanvas.width, trailCanvas.height);
+  }
+}
+
+function ensureTrailBuffer() {
+  if (!canvas) return false;
+  if (
+    !trailCanvas ||
+    trailCanvas.width !== canvas.width ||
+    trailCanvas.height !== canvas.height
+  ) {
+    trailCanvas = document.createElement("canvas");
+    trailCanvas.width = canvas.width;
+    trailCanvas.height = canvas.height;
+    trailCtx = trailCanvas.getContext("2d");
+    trailTip = null;
+  }
+  return true;
 }
 
 function frame(ts) {
   // Cap dt so a backgrounded/paused tab can't jump the clock far ahead.
   const dt = Math.min((ts - lastTs) / 1000, 0.1);
   lastTs = ts;
+  lastFrameDt = dt;
   // The clock runs forward, each path drawing in over its window and then
   // staying; there is no loop back to an empty canvas. It is bounded at both
   // ends: reverse rewinds only as far as the start (0), and forward stops the
   // instant the last path has fully drawn (endClock), so time never runs on past
   // a finished drawing.
   clock += dt * rate * TENTHS_PER_SECOND;
-  const end =
-    mode === "fourier" && fourier
-      ? fourier.duration
-      : drawing
-        ? drawing.endClock
-        : 0;
-  clock = clamp(clock, 0, end);
+  if (mode === "fourier" && fourier && fourier.duration > 0) {
+    // Fourier playback wraps forever; sketch analysis is unaffected (mode is
+    // still "sketch" until analyzeSketch finishes and switches to "fourier").
+    const end = fourier.duration;
+    let next = clock % end;
+    if (next < 0) next += end;
+    clock = next;
+  } else {
+    const end = drawing ? drawing.endClock : 0;
+    clock = clamp(clock, 0, end);
+  }
   render();
   requestAnimationFrame(frame);
 }
@@ -319,7 +353,7 @@ export function beginUserSketch(onDone) {
   sketchOpacity = 1;
   sketching = false;
   fourier = null;
-  fourierTrail = [];
+  clearTrailBuffer();
   clock = 0;
   drawing = { paths: [], endClock: 0 };
   onStrokeDone = onDone;
@@ -337,7 +371,7 @@ export function cancelSketch() {
   sketchPts = [];
   sketchOpacity = 1;
   fourier = null;
-  fourierTrail = [];
+  clearTrailBuffer();
   onStrokeDone = null;
   mode = "paths";
   drawing = { paths: [], endClock: 0 };
@@ -378,7 +412,7 @@ export function analyzeSketch(onProgress, onDone) {
     } else {
       coeffs.sort((a, b) => b.amp - a.amp);
       fourier = { coeffs, duration: 80 };
-      fourierTrail = [];
+      clearTrailBuffer();
       clock = 0;
       mode = "fourier";
       drawing = { paths: [], endClock: 80 };
@@ -457,19 +491,41 @@ function drawFourier() {
     x = nx;
     y = ny;
   }
-  if (rate !== 0 || fourierTrail.length === 0) {
-    const last = fourierTrail[fourierTrail.length - 1];
-    if (!last || last.x !== x || last.y !== y) fourierTrail.push({ x, y });
-  }
-  if (fourierTrail.length >= 2) {
-    ctx.beginPath();
-    ctx.moveTo(fourierTrail[0].x, fourierTrail[0].y);
-    for (let i = 1; i < fourierTrail.length; i++) {
-      ctx.lineTo(fourierTrail[i].x, fourierTrail[i].y);
+  if (ensureTrailBuffer()) {
+    const w = canvas.width;
+    const h = canvas.height;
+    const toScreen = (px, py) => ({
+      x: px * (w / 1000) + w / 2,
+      y: py * (h / 1000) + h / 2,
+    });
+    const tip = toScreen(x, y);
+    trailCtx.setTransform(1, 0, 0, 1, 0, 0);
+    if (rate !== 0) {
+      // Fade the whole bitmap uniformly so the stroke stays continuous.
+      const cycleSec = Math.max(fourier.duration / TENTHS_PER_SECOND, 0.001);
+      const keep = Math.exp((-3 * Math.abs(rate) * lastFrameDt) / cycleSec);
+      trailCtx.globalCompositeOperation = "destination-in";
+      trailCtx.fillStyle = `rgba(0, 0, 0, ${keep})`;
+      trailCtx.fillRect(0, 0, w, h);
+      trailCtx.globalCompositeOperation = "source-over";
+      if (trailTip) {
+        const prev = toScreen(trailTip.x, trailTip.y);
+        trailCtx.strokeStyle = "#d4c5a0";
+        trailCtx.lineWidth = 2.5 * (w / 1000);
+        trailCtx.lineCap = "round";
+        trailCtx.lineJoin = "round";
+        trailCtx.beginPath();
+        trailCtx.moveTo(prev.x, prev.y);
+        trailCtx.lineTo(tip.x, tip.y);
+        trailCtx.stroke();
+      }
+      trailTip = { x, y };
     }
-    ctx.strokeStyle = "#d4c5a0";
-    ctx.lineWidth = 2.5;
-    ctx.stroke();
+    // Composite the trail under the arms (world transform is still active).
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(trailCanvas, 0, 0);
+    ctx.restore();
   }
   ctx.beginPath();
   ctx.arc(x, y, 3, 0, Math.PI * 2);
