@@ -69,6 +69,11 @@ pub type Model {
     // True when draw returned FourierCircles(SelfDraw(), n).
     fourier_mode: Bool,
     fourier_phase: FourierPhase,
+    // Last successfully evaluated n_circles from the program (for detecting edits).
+    fourier_n: Int,
+    // Code changed with auto-reset off while a stroke is kept: show Analyze again
+    // without interrupting the current epicycle playback.
+    fourier_reanalyze: Bool,
   )
 }
 
@@ -95,6 +100,19 @@ pub type Msg {
   FourierRedraw
   FourierAnalyze
   FourierAnalyzed
+  // Like FourierAnalyzed, then Play — used when auto-reset re-analyzes a kept stroke.
+  FourierAutoRestarted
+}
+
+/// Why apply_source was called.
+type ApplyKind {
+  // Live shape-slider drag: update canvas without restarting the clock.
+  Slider
+  // Editor keystroke. auto_reset True → apply + restart; False → validate only
+  // (canvas keeps playing; Reset / Commit applies the new code).
+  Edit(auto_reset: Bool)
+  // Push current source to the canvas and restart (Reset Animation, open drawing).
+  Commit
 }
 
 // ── Init ───────────────────────────────────────────────────────────────────────
@@ -114,6 +132,8 @@ pub fn init(_flags: Nil) -> #(Model, Effect(Msg)) {
       library: library,
       fourier_mode: False,
       fourier_phase: FourierIdle,
+      fourier_n: 10,
+      fourier_reanalyze: False,
     ),
     // Effects that happen automatically at the start go here.
     effect.batch([
@@ -143,7 +163,10 @@ fn animate(model: Model, paths: List(Path), auto_reset: Bool) -> Effect(Msg) {
     True -> 0.0
     False -> model.speed
   }
+  // Single effect: cancelSketch must not run after set_drawing (effect.batch
+  // does not guarantee order and can wipe the canvas).
   effect.from(fn(_) {
+    render.cancel_sketch()
     render.set_drawing(rendered)
     render.set_speed(rate)
     case auto_reset {
@@ -154,56 +177,192 @@ fn animate(model: Model, paths: List(Path), auto_reset: Bool) -> Effect(Msg) {
 }
 
 fn clear_drawing() -> Effect(Msg) {
-  effect.from(fn(_) { render.set_drawing([]) })
+  effect.from(fn(_) {
+    render.cancel_sketch()
+    render.set_drawing([])
+  })
 }
 
-fn apply_source(model: Model, auto_reset: Bool) -> #(Model, Effect(Msg)) {
+/// Stroke / analysis / playback that should survive code edits.
+fn fourier_session_kept(phase: FourierPhase) -> Bool {
+  case phase {
+    FourierStroked | FourierAnalyzing | FourierReady -> True
+    FourierIdle | FourierAwaiting -> False
+  }
+}
+
+fn apply_source(model: Model, kind: ApplyKind) -> #(Model, Effect(Msg)) {
   case run_source(model.shape_slider, model.source) {
-    Ok(drawing.Geometry(paths)) -> #(
-      Model(..model, error: "", fourier_mode: False, fourier_phase: FourierIdle),
-      animate(model, paths, auto_reset),
-    )
-    Ok(drawing.FourierSelfDraw(n)) -> {
-      let entering = !model.fourier_mode
-      let restart = auto_reset || entering
-      let slider = case entering {
-        True -> int.clamp(n, 1, 100)
-        False -> int.clamp(model.shape_slider, 1, 100)
-      }
-      let phase = case restart {
-        True -> FourierIdle
-        False -> model.fourier_phase
-      }
-      let model =
-        Model(
-          ..model,
-          error: "",
-          fourier_mode: True,
-          fourier_phase: phase,
-          shape_slider: slider,
-          paused: True,
+    Ok(drawing.Geometry(paths)) ->
+      case kind {
+        // Soft edit: keep the current animation playing; Reset applies later.
+        Edit(False) -> #(
+          Model(
+            ..model,
+            error: "",
+            fourier_mode: False,
+            fourier_phase: FourierIdle,
+            fourier_reanalyze: False,
+          ),
+          effect.none(),
         )
-      let fx = case restart {
-        True ->
-          effect.from(fn(_) {
-            render.cancel_sketch()
-            render.set_fourier_circle_count(slider)
-            render.set_speed(0.0)
-          })
-        False ->
-          effect.from(fn(_) { render.set_fourier_circle_count(slider) })
+        Slider | Edit(True) | Commit -> #(
+          Model(
+            ..model,
+            error: "",
+            fourier_mode: False,
+            fourier_phase: FourierIdle,
+            fourier_reanalyze: False,
+          ),
+          animate(model, paths, case kind {
+            Slider -> False
+            _ -> True
+          }),
+        )
       }
-      #(model, fx)
+    Ok(drawing.FourierSelfDraw(n)) -> {
+      let n = int.clamp(n, 1, 256)
+      let kept = fourier_session_kept(model.fourier_phase)
+      let fresh = !model.fourier_mode && !kept
+      case fresh {
+        True -> {
+          let model =
+            Model(
+              ..model,
+              error: "",
+              fourier_mode: True,
+              fourier_phase: FourierIdle,
+              fourier_n: n,
+              fourier_reanalyze: False,
+              paused: True,
+            )
+          #(
+            model,
+            effect.from(fn(_) {
+              render.cancel_sketch()
+              render.set_fourier_circle_count(n)
+              render.set_speed(0.0)
+            }),
+          )
+        }
+        False ->
+          case kind, kept {
+            // Soft code edit with a stroke: keep playing; offer Analyze for later.
+            Edit(False), True -> #(
+              Model(
+                ..model,
+                error: "",
+                fourier_mode: True,
+                fourier_n: n,
+                fourier_reanalyze: True,
+              ),
+              effect.none(),
+            )
+            // Soft edit / slider without a stroke session: refresh count only.
+            Edit(False), False | Slider, _ -> #(
+              Model(
+                ..model,
+                error: "",
+                fourier_mode: True,
+                fourier_n: n,
+              ),
+              effect.from(fn(_) { render.set_fourier_circle_count(n) }),
+            )
+            // Reset / open: apply new n_circles and restart the clock.
+            Commit, True -> #(
+              Model(
+                ..model,
+                error: "",
+                fourier_mode: True,
+                fourier_n: n,
+                fourier_reanalyze: False,
+              ),
+              effect.from(fn(_) {
+                render.set_fourier_circle_count(n)
+                render.reset_clock()
+              }),
+            )
+            Commit, False -> #(
+              Model(
+                ..model,
+                error: "",
+                fourier_mode: True,
+                fourier_n: n,
+                fourier_reanalyze: False,
+              ),
+              effect.from(fn(_) { render.set_fourier_circle_count(n) }),
+            )
+            // Auto-reset code edit: re-analyze the saved stroke and restart.
+            Edit(True), True -> {
+              let model =
+                Model(
+                  ..model,
+                  error: "",
+                  fourier_mode: True,
+                  fourier_phase: FourierAnalyzing,
+                  fourier_n: n,
+                  fourier_reanalyze: False,
+                  paused: True,
+                )
+              #(
+                model,
+                effect.from(fn(dispatch) {
+                  render.prepare_reanalyze()
+                  render.set_fourier_circle_count(n)
+                  render.set_speed(0.0)
+                  render.analyze_sketch(
+                    fn(_) { Nil },
+                    fn() { dispatch(FourierAutoRestarted) },
+                  )
+                }),
+              )
+            }
+            Edit(True), False -> #(
+              Model(
+                ..model,
+                error: "",
+                fourier_mode: True,
+                fourier_n: n,
+                fourier_reanalyze: False,
+                paused: True,
+              ),
+              effect.from(fn(_) {
+                render.set_fourier_circle_count(n)
+                render.set_speed(0.0)
+              }),
+            )
+          }
+      }
     }
-    Error(msg) -> #(
-      Model(
-        ..model,
-        error: msg,
-        fourier_mode: False,
-        fourier_phase: FourierIdle,
-      ),
-      clear_drawing(),
-    )
+    Error(msg) ->
+      case kind {
+        // Soft edit / slider: show the error but leave the canvas alone.
+        Edit(False) | Slider ->
+          case fourier_session_kept(model.fourier_phase) {
+            True -> #(
+              Model(..model, error: msg, fourier_mode: False),
+              effect.none(),
+            )
+            False -> #(Model(..model, error: msg), effect.none())
+          }
+        Edit(True) | Commit ->
+          case fourier_session_kept(model.fourier_phase) {
+            True -> #(
+              Model(..model, error: msg, fourier_mode: False),
+              effect.none(),
+            )
+            False -> #(
+              Model(
+                ..model,
+                error: msg,
+                fourier_mode: False,
+                fourier_phase: FourierIdle,
+                fourier_reanalyze: False,
+              ),
+              clear_drawing(),
+            )
+          }
+      }
   }
 }
 
@@ -213,6 +372,17 @@ fn parse_rate(text: String) -> Result(Float, Nil) {
     Error(_) ->
       case int.parse(text) {
         Ok(n) -> Ok(int.to_float(n))
+        Error(_) -> Error(Nil)
+      }
+  }
+}
+
+fn parse_slider_int(text: String) -> Result(Int, Nil) {
+  case int.parse(text) {
+    Ok(n) -> Ok(n)
+    Error(_) ->
+      case float.parse(text) {
+        Ok(n) -> Ok(float.truncate(n))
         Error(_) -> Error(Nil)
       }
   }
@@ -234,14 +404,23 @@ fn open_drawing(
   model: Model,
   name: String,
   source: String,
-  auto_reset: Bool,
+  _auto_reset: Bool,
 ) -> #(Model, Effect(Msg)) {
   let library =
     model.library
     |> data.put(name, source)
     |> data.set_current(name)
-  let model = Model(..model, library: library, source: source)
-  let #(model, eval) = apply_source(model, auto_reset)
+  // Switching drawings always starts Fourier fresh (do not keep the prior stroke).
+  let model =
+    Model(
+      ..model,
+      library: library,
+      source: source,
+      fourier_mode: False,
+      fourier_phase: FourierIdle,
+    )
+  // Always push the newly opened drawing to the canvas.
+  let #(model, eval) = apply_source(model, Commit)
   #(
     model,
     effect.batch([persist(library), editor.mount(source, SetCode), eval]),
@@ -254,7 +433,8 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   case msg {
     ToggleCode -> #(Model(..model, code_open: !model.code_open), effect.none())
 
-    ResetAnimation -> #(model, effect.from(fn(_) { render.reset_clock() }))
+    // Apply the current editor source to the canvas, then restart.
+    ResetAnimation -> apply_source(model, Commit)
 
     SetAutoReset(on) -> #(Model(..model, auto_reset: on), effect.none())
 
@@ -277,24 +457,15 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     }
 
     SetShapeSlider(text) ->
-      case int.parse(text) {
+      case parse_slider_int(text) {
         Error(_) -> #(model, effect.none())
         Ok(n) ->
-          case model.fourier_mode {
-            True -> {
-              let n = int.clamp(n, 1, 100)
-              let model = Model(..model, shape_slider: n)
-              #(
-                model,
-                effect.from(fn(_) { render.set_fourier_circle_count(n) }),
-              )
-            }
-            False ->
-              apply_source(
-                Model(..model, shape_slider: int.clamp(n, 0, 100)),
-                False,
-              )
-          }
+          // Re-run draw(shape_slider); Fourier keeps its stroke and only
+          // refreshes n_circles (no re-analyze).
+          apply_source(
+            Model(..model, shape_slider: int.clamp(n, 0, 100)),
+            Slider,
+          )
       }
 
     SetSpeed(text) ->
@@ -312,7 +483,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       let #(model, eval) =
         apply_source(
           Model(..model, source: text, library: library),
-          model.auto_reset,
+          Edit(model.auto_reset),
         )
       #(model, effect.batch([persist(library), eval]))
     }
@@ -352,7 +523,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         model,
         effect.from(fn(dispatch) {
           render.set_speed(0.0)
-          render.set_fourier_circle_count(model.shape_slider)
+          render.set_fourier_circle_count(model.fourier_n)
           render.begin_sketch(fn() { dispatch(FourierStrokeDone) })
         }),
       )
@@ -364,7 +535,13 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     )
 
     FourierRedraw -> {
-      let model = Model(..model, fourier_phase: FourierIdle, paused: True)
+      let model =
+        Model(
+          ..model,
+          fourier_phase: FourierIdle,
+          fourier_reanalyze: False,
+          paused: True,
+        )
       #(
         model,
         effect.from(fn(_) {
@@ -375,13 +552,21 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     }
 
     FourierAnalyze ->
-      case model.fourier_phase {
-        FourierStroked -> {
-          let model = Model(..model, fourier_phase: FourierAnalyzing)
+      case model.fourier_phase, model.fourier_reanalyze {
+        FourierStroked, _ | FourierReady, True -> {
+          let model =
+            Model(
+              ..model,
+              fourier_phase: FourierAnalyzing,
+              fourier_reanalyze: False,
+              paused: True,
+            )
           #(
             model,
             effect.from(fn(dispatch) {
-              render.set_fourier_circle_count(model.shape_slider)
+              render.prepare_reanalyze()
+              render.set_fourier_circle_count(model.fourier_n)
+              render.set_speed(0.0)
               render.analyze_sketch(
                 fn(_) { Nil },
                 fn() { dispatch(FourierAnalyzed) },
@@ -389,16 +574,38 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             }),
           )
         }
-        _ -> #(model, effect.none())
+        _, _ -> #(model, effect.none())
       }
 
     FourierAnalyzed -> #(
-      Model(..model, fourier_phase: FourierReady, paused: True),
+      Model(
+        ..model,
+        fourier_phase: FourierReady,
+        fourier_reanalyze: False,
+        paused: True,
+      ),
       effect.from(fn(_) {
         render.reset_clock()
         render.set_speed(0.0)
       }),
     )
+
+    FourierAutoRestarted -> {
+      let model =
+        Model(
+          ..model,
+          fourier_phase: FourierReady,
+          fourier_reanalyze: False,
+          paused: False,
+        )
+      #(
+        model,
+        effect.from(fn(_) {
+          render.reset_clock()
+          render.set_speed(model.speed)
+        }),
+      )
+    }
   }
 }
 
@@ -495,15 +702,29 @@ fn view_fourier_controls(model: Model) -> Element(Msg) {
             ),
           ])
         FourierReady ->
-          html.div([attr.class("fourier-actions split")], [
-            html.button(
-              [attr.class("icon-btn"), event.on_click(FourierRedraw)],
-              [html.text("Redraw")],
-            ),
-            html.span([attr.class("fourier-analyzed")], [
-              html.text("Analyzed, press Play"),
-            ]),
-          ])
+          case model.fourier_reanalyze {
+            True ->
+              html.div([attr.class("fourier-actions split")], [
+                html.button(
+                  [attr.class("icon-btn"), event.on_click(FourierRedraw)],
+                  [html.text("Redraw")],
+                ),
+                html.button(
+                  [attr.class("icon-btn"), event.on_click(FourierAnalyze)],
+                  [html.text("Analyze")],
+                ),
+              ])
+            False ->
+              html.div([attr.class("fourier-actions split")], [
+                html.button(
+                  [attr.class("icon-btn"), event.on_click(FourierRedraw)],
+                  [html.text("Redraw")],
+                ),
+                html.span([attr.class("fourier-analyzed")], [
+                  html.text("Analyzed, press Play"),
+                ]),
+              ])
+          }
       }
   }
 }
@@ -560,15 +781,15 @@ fn view_sliders(model: Model) -> Element(Msg) {
       html.span([], [html.text("shape")]),
       html.input([
         attr.type_("range"),
-        attr.min(case model.fourier_mode {
-          True -> "1"
-          False -> "0"
-        }),
+        attr.min("0"),
         attr.max("100"),
         attr.step("1"),
         attr.value(int.to_string(model.shape_slider)),
         attr.attribute("data-test-id", "shape-slider"),
         event.on_input(SetShapeSlider),
+      ]),
+      html.span([attr.class("slider-value")], [
+        html.text(int.to_string(model.shape_slider)),
       ]),
     ]),
     html.label([attr.class("slider")], [

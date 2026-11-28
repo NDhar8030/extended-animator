@@ -93,7 +93,7 @@ fn functions() -> List(RefEntry) {
     RefEntry("SelfDraw()", "the shape the user draws with the mouse"),
     RefEntry(
       "FourierCircles(SelfDraw(), n_circles: Int)",
-      "approximate that stroke with 1 to 100 rotating circles",
+      "approximate that stroke with 1 to 256 rotating circles",
     ),
   ]
 }

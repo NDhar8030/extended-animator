@@ -316,6 +316,12 @@ html, body { width: 100%; height: 100%; overflow: hidden; }
   accent-color: #8a8aca;
   cursor: pointer;
 }
+.slider-value {
+  min-width: 2ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: #e8d8b0;
+}
 
 /* Error terminal overlay: parse/eval failures, Gleam-style messages. */
 .canvas-area > .output {

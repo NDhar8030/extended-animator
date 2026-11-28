@@ -52,6 +52,11 @@ pub fn set_sketch_opacity(opacity: Float) -> Nil
 @external(javascript, "./canvas.mjs", "setFourierCircleCount")
 pub fn set_fourier_circle_count(n: Int) -> Nil
 
+/// After a code edit, show the saved stroke again and clear epicycles so Analyze
+/// can be re-run without redrawing.
+@external(javascript, "./canvas.mjs", "prepareReanalyze")
+pub fn prepare_reanalyze() -> Nil
+
 /// Run DFT on the captured stroke. `on_progress` is 0.0–1.0 as work finishes
 /// (and the stroke fades with it); `on_done` runs when epicycles are ready.
 @external(javascript, "./canvas.mjs", "analyzeSketch")

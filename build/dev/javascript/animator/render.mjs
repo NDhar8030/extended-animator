@@ -7,6 +7,7 @@ import {
   cancelSketch as cancel_sketch,
   setSketchOpacity as set_sketch_opacity,
   setFourierCircleCount as set_fourier_circle_count,
+  prepareReanalyze as prepare_reanalyze,
   analyzeSketch as analyze_sketch,
 } from "./canvas.mjs";
 import { toList, CustomType as $CustomType } from "./gleam.mjs";
@@ -17,6 +18,7 @@ export {
   analyze_sketch,
   begin_sketch,
   cancel_sketch,
+  prepare_reanalyze,
   reset_clock,
   set_drawing,
   set_fourier_circle_count,

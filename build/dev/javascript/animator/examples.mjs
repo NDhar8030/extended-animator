@@ -3,6 +3,10 @@ import { toList } from "./gleam.mjs";
 
 export const all = /* @__PURE__ */ toList([
   [
+    "fourier_circles",
+    "fn draw(shape_slider: Int) -> List(Path) {\n  self_draw_circles(10 + shape_slider / 10)\n}\n\nfn self_draw_circles(n_circles: Int) -> List(Path) {\n  FourierCircles(SelfDraw(), n_circles)\n}\n",
+  ],
+  [
     "fan",
     "fn draw(shape_slider: Int) -> List(Path) {\n  fan(30, Point(-200, -200))\n}\n\nfn fan(n: Int, start: Point) -> List(Path) {\n  case n > 0 {\n    True -> [Path(Line(start, Point(n * 10, 200)), 0, 30, 3), ..fan(n - 1, start)]\n    False -> []\n  }\n}\n",
   ],

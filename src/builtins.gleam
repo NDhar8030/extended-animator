@@ -77,11 +77,11 @@ fn builtin_fourier_circles(args: List(Value)) -> Result(Value, EvalError) {
     [source, VInt(n)] ->
       case source {
         VData("SelfDraw", []) ->
-          case n >= 1 && n <= 100 {
+          case n >= 1 && n <= 256 {
             True -> Ok(VData("FourierCircles", args))
             False ->
               Error(TypeError(
-                "n_circles must be an integer from 1 to 100",
+                "n_circles must be an integer from 1 to 256",
               ))
           }
         _ ->

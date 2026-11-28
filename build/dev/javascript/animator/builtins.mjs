@@ -248,12 +248,12 @@ function builtin_fourier_circles(args) {
             if ($3 instanceof $Empty) {
               let $4 = source.tag;
               if ($4 === "SelfDraw") {
-                let $5 = (n >= 1) && (n <= 100);
+                let $5 = (n >= 1) && (n <= 256);
                 if ($5) {
                   return new Ok(new VData("FourierCircles", args));
                 } else {
                   return new Error(
-                    new TypeError("n_circles must be an integer from 1 to 100"),
+                    new TypeError("n_circles must be an integer from 1 to 256"),
                   );
                 }
               } else {

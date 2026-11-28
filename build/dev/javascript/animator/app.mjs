@@ -49,7 +49,7 @@ export const FourierPhase$isFourierReady = (value) =>
   value instanceof FourierReady;
 
 export class Model extends $CustomType {
-  constructor(source, code_open, error, auto_reset, shape_slider, speed, paused, library, fourier_mode, fourier_phase) {
+  constructor(source, code_open, error, auto_reset, shape_slider, speed, paused, library, fourier_mode, fourier_phase, fourier_n, fourier_reanalyze) {
     super();
     this.source = source;
     this.code_open = code_open;
@@ -61,9 +61,11 @@ export class Model extends $CustomType {
     this.library = library;
     this.fourier_mode = fourier_mode;
     this.fourier_phase = fourier_phase;
+    this.fourier_n = fourier_n;
+    this.fourier_reanalyze = fourier_reanalyze;
   }
 }
-export const Model$Model = (source, code_open, error, auto_reset, shape_slider, speed, paused, library, fourier_mode, fourier_phase) =>
+export const Model$Model = (source, code_open, error, auto_reset, shape_slider, speed, paused, library, fourier_mode, fourier_phase, fourier_n, fourier_reanalyze) =>
   new Model(source,
   code_open,
   error,
@@ -73,7 +75,9 @@ export const Model$Model = (source, code_open, error, auto_reset, shape_slider, 
   paused,
   library,
   fourier_mode,
-  fourier_phase);
+  fourier_phase,
+  fourier_n,
+  fourier_reanalyze);
 export const Model$isModel = (value) => value instanceof Model;
 export const Model$Model$source = (value) => value.source;
 export const Model$Model$0 = (value) => value.source;
@@ -95,6 +99,10 @@ export const Model$Model$fourier_mode = (value) => value.fourier_mode;
 export const Model$Model$8 = (value) => value.fourier_mode;
 export const Model$Model$fourier_phase = (value) => value.fourier_phase;
 export const Model$Model$9 = (value) => value.fourier_phase;
+export const Model$Model$fourier_n = (value) => value.fourier_n;
+export const Model$Model$10 = (value) => value.fourier_n;
+export const Model$Model$fourier_reanalyze = (value) => value.fourier_reanalyze;
+export const Model$Model$11 = (value) => value.fourier_reanalyze;
 
 export class SetCode extends $CustomType {
   constructor($0) {
@@ -194,6 +202,22 @@ export const Msg$FourierAnalyzed = () => new FourierAnalyzed();
 export const Msg$isFourierAnalyzed = (value) =>
   value instanceof FourierAnalyzed;
 
+export class FourierAutoRestarted extends $CustomType {}
+export const Msg$FourierAutoRestarted = () => new FourierAutoRestarted();
+export const Msg$isFourierAutoRestarted = (value) =>
+  value instanceof FourierAutoRestarted;
+
+class Slider extends $CustomType {}
+
+class Edit extends $CustomType {
+  constructor(auto_reset) {
+    super();
+    this.auto_reset = auto_reset;
+  }
+}
+
+class Commit extends $CustomType {}
+
 const default_speed = 1.0;
 
 const path_color = "#d4c5a0";
@@ -234,6 +258,8 @@ export function init(_) {
       library,
       false,
       new FourierIdle(),
+      10,
+      false,
     ),
     $effect.batch(
       toList([
@@ -270,6 +296,7 @@ function animate(model, paths, auto_reset) {
   let rate = _block;
   return $effect.from(
     (_) => {
+      $render.cancel_sketch();
       $render.set_drawing(rendered);
       $render.set_speed(rate);
       if (auto_reset) {
@@ -282,94 +309,522 @@ function animate(model, paths, auto_reset) {
 }
 
 function clear_drawing() {
-  return $effect.from((_) => { return $render.set_drawing(toList([])); });
+  return $effect.from(
+    (_) => {
+      $render.cancel_sketch();
+      return $render.set_drawing(toList([]));
+    },
+  );
 }
 
-function apply_source(model, auto_reset) {
+/**
+ * Stroke / analysis / playback that should survive code edits.
+ * 
+ * @ignore
+ */
+function fourier_session_kept(phase) {
+  if (phase instanceof FourierIdle) {
+    return false;
+  } else if (phase instanceof FourierAwaiting) {
+    return false;
+  } else if (phase instanceof FourierStroked) {
+    return true;
+  } else if (phase instanceof FourierAnalyzing) {
+    return true;
+  } else {
+    return true;
+  }
+}
+
+function apply_source(model, kind) {
   let $ = run_source(model.shape_slider, model.source);
   if ($ instanceof Ok) {
     let $1 = $[0];
     if ($1 instanceof $drawing.Geometry) {
       let paths = $1[0];
-      return [
-        new Model(
+      if (kind instanceof Slider) {
+        return [
+          new Model(
+            model.source,
+            model.code_open,
+            "",
+            model.auto_reset,
+            model.shape_slider,
+            model.speed,
+            model.paused,
+            model.library,
+            false,
+            new FourierIdle(),
+            model.fourier_n,
+            false,
+          ),
+          animate(
+            model,
+            paths,
+            (() => {
+              if (kind instanceof Slider) {
+                return false;
+              } else {
+                return true;
+              }
+            })(),
+          ),
+        ];
+      } else if (kind instanceof Edit) {
+        let $2 = kind.auto_reset;
+        if ($2) {
+          return [
+            new Model(
+              model.source,
+              model.code_open,
+              "",
+              model.auto_reset,
+              model.shape_slider,
+              model.speed,
+              model.paused,
+              model.library,
+              false,
+              new FourierIdle(),
+              model.fourier_n,
+              false,
+            ),
+            animate(
+              model,
+              paths,
+              (() => {
+                if (kind instanceof Slider) {
+                  return false;
+                } else {
+                  return true;
+                }
+              })(),
+            ),
+          ];
+        } else {
+          return [
+            new Model(
+              model.source,
+              model.code_open,
+              "",
+              model.auto_reset,
+              model.shape_slider,
+              model.speed,
+              model.paused,
+              model.library,
+              false,
+              new FourierIdle(),
+              model.fourier_n,
+              false,
+            ),
+            $effect.none(),
+          ];
+        }
+      } else {
+        return [
+          new Model(
+            model.source,
+            model.code_open,
+            "",
+            model.auto_reset,
+            model.shape_slider,
+            model.speed,
+            model.paused,
+            model.library,
+            false,
+            new FourierIdle(),
+            model.fourier_n,
+            false,
+          ),
+          animate(
+            model,
+            paths,
+            (() => {
+              if (kind instanceof Slider) {
+                return false;
+              } else {
+                return true;
+              }
+            })(),
+          ),
+        ];
+      }
+    } else {
+      let n = $1.n_circles;
+      let n$1 = $int.clamp(n, 1, 256);
+      let kept = fourier_session_kept(model.fourier_phase);
+      let fresh = !model.fourier_mode && !kept;
+      if (fresh) {
+        let model$1 = new Model(
           model.source,
           model.code_open,
           "",
           model.auto_reset,
           model.shape_slider,
           model.speed,
-          model.paused,
+          true,
           model.library,
-          false,
+          true,
           new FourierIdle(),
-        ),
-        animate(model, paths, auto_reset),
-      ];
-    } else {
-      let n = $1.n_circles;
-      let entering = !model.fourier_mode;
-      let restart = auto_reset || entering;
-      let _block;
-      if (entering) {
-        _block = $int.clamp(n, 1, 100);
-      } else {
-        _block = $int.clamp(model.shape_slider, 1, 100);
-      }
-      let slider = _block;
-      let _block$1;
-      if (restart) {
-        _block$1 = new FourierIdle();
-      } else {
-        _block$1 = model.fourier_phase;
-      }
-      let phase = _block$1;
-      let model$1 = new Model(
-        model.source,
-        model.code_open,
-        "",
-        model.auto_reset,
-        slider,
-        model.speed,
-        true,
-        model.library,
-        true,
-        phase,
-      );
-      let _block$2;
-      if (restart) {
-        _block$2 = $effect.from(
-          (_) => {
-            $render.cancel_sketch();
-            $render.set_fourier_circle_count(slider);
-            return $render.set_speed(0.0);
-          },
+          n$1,
+          false,
         );
+        return [
+          model$1,
+          $effect.from(
+            (_) => {
+              $render.cancel_sketch();
+              $render.set_fourier_circle_count(n$1);
+              return $render.set_speed(0.0);
+            },
+          ),
+        ];
       } else {
-        _block$2 = $effect.from(
-          (_) => { return $render.set_fourier_circle_count(slider); },
-        );
+        if (kept) {
+          if (kind instanceof Slider) {
+            return [
+              new Model(
+                model.source,
+                model.code_open,
+                "",
+                model.auto_reset,
+                model.shape_slider,
+                model.speed,
+                model.paused,
+                model.library,
+                true,
+                model.fourier_phase,
+                n$1,
+                model.fourier_reanalyze,
+              ),
+              $effect.from(
+                (_) => { return $render.set_fourier_circle_count(n$1); },
+              ),
+            ];
+          } else if (kind instanceof Edit) {
+            let $2 = kind.auto_reset;
+            if ($2) {
+              let model$1 = new Model(
+                model.source,
+                model.code_open,
+                "",
+                model.auto_reset,
+                model.shape_slider,
+                model.speed,
+                true,
+                model.library,
+                true,
+                new FourierAnalyzing(),
+                n$1,
+                false,
+              );
+              return [
+                model$1,
+                $effect.from(
+                  (dispatch) => {
+                    $render.prepare_reanalyze();
+                    $render.set_fourier_circle_count(n$1);
+                    $render.set_speed(0.0);
+                    return $render.analyze_sketch(
+                      (_) => { return undefined; },
+                      () => { return dispatch(new FourierAutoRestarted()); },
+                    );
+                  },
+                ),
+              ];
+            } else {
+              return [
+                new Model(
+                  model.source,
+                  model.code_open,
+                  "",
+                  model.auto_reset,
+                  model.shape_slider,
+                  model.speed,
+                  model.paused,
+                  model.library,
+                  true,
+                  model.fourier_phase,
+                  n$1,
+                  true,
+                ),
+                $effect.none(),
+              ];
+            }
+          } else {
+            return [
+              new Model(
+                model.source,
+                model.code_open,
+                "",
+                model.auto_reset,
+                model.shape_slider,
+                model.speed,
+                model.paused,
+                model.library,
+                true,
+                model.fourier_phase,
+                n$1,
+                false,
+              ),
+              $effect.from(
+                (_) => {
+                  $render.set_fourier_circle_count(n$1);
+                  return $render.reset_clock();
+                },
+              ),
+            ];
+          }
+        } else if (kind instanceof Slider) {
+          return [
+            new Model(
+              model.source,
+              model.code_open,
+              "",
+              model.auto_reset,
+              model.shape_slider,
+              model.speed,
+              model.paused,
+              model.library,
+              true,
+              model.fourier_phase,
+              n$1,
+              model.fourier_reanalyze,
+            ),
+            $effect.from(
+              (_) => { return $render.set_fourier_circle_count(n$1); },
+            ),
+          ];
+        } else if (kind instanceof Edit) {
+          let $2 = kind.auto_reset;
+          if ($2) {
+            return [
+              new Model(
+                model.source,
+                model.code_open,
+                "",
+                model.auto_reset,
+                model.shape_slider,
+                model.speed,
+                true,
+                model.library,
+                true,
+                model.fourier_phase,
+                n$1,
+                false,
+              ),
+              $effect.from(
+                (_) => {
+                  $render.set_fourier_circle_count(n$1);
+                  return $render.set_speed(0.0);
+                },
+              ),
+            ];
+          } else {
+            return [
+              new Model(
+                model.source,
+                model.code_open,
+                "",
+                model.auto_reset,
+                model.shape_slider,
+                model.speed,
+                model.paused,
+                model.library,
+                true,
+                model.fourier_phase,
+                n$1,
+                model.fourier_reanalyze,
+              ),
+              $effect.from(
+                (_) => { return $render.set_fourier_circle_count(n$1); },
+              ),
+            ];
+          }
+        } else {
+          return [
+            new Model(
+              model.source,
+              model.code_open,
+              "",
+              model.auto_reset,
+              model.shape_slider,
+              model.speed,
+              model.paused,
+              model.library,
+              true,
+              model.fourier_phase,
+              n$1,
+              false,
+            ),
+            $effect.from(
+              (_) => { return $render.set_fourier_circle_count(n$1); },
+            ),
+          ];
+        }
       }
-      let fx = _block$2;
-      return [model$1, fx];
     }
   } else {
     let msg = $[0];
-    return [
-      new Model(
-        model.source,
-        model.code_open,
-        msg,
-        model.auto_reset,
-        model.shape_slider,
-        model.speed,
-        model.paused,
-        model.library,
-        false,
-        new FourierIdle(),
-      ),
-      clear_drawing(),
-    ];
+    if (kind instanceof Slider) {
+      let $1 = fourier_session_kept(model.fourier_phase);
+      if ($1) {
+        return [
+          new Model(
+            model.source,
+            model.code_open,
+            msg,
+            model.auto_reset,
+            model.shape_slider,
+            model.speed,
+            model.paused,
+            model.library,
+            false,
+            model.fourier_phase,
+            model.fourier_n,
+            model.fourier_reanalyze,
+          ),
+          $effect.none(),
+        ];
+      } else {
+        return [
+          new Model(
+            model.source,
+            model.code_open,
+            msg,
+            model.auto_reset,
+            model.shape_slider,
+            model.speed,
+            model.paused,
+            model.library,
+            model.fourier_mode,
+            model.fourier_phase,
+            model.fourier_n,
+            model.fourier_reanalyze,
+          ),
+          $effect.none(),
+        ];
+      }
+    } else if (kind instanceof Edit) {
+      let $1 = kind.auto_reset;
+      if ($1) {
+        let $2 = fourier_session_kept(model.fourier_phase);
+        if ($2) {
+          return [
+            new Model(
+              model.source,
+              model.code_open,
+              msg,
+              model.auto_reset,
+              model.shape_slider,
+              model.speed,
+              model.paused,
+              model.library,
+              false,
+              model.fourier_phase,
+              model.fourier_n,
+              model.fourier_reanalyze,
+            ),
+            $effect.none(),
+          ];
+        } else {
+          return [
+            new Model(
+              model.source,
+              model.code_open,
+              msg,
+              model.auto_reset,
+              model.shape_slider,
+              model.speed,
+              model.paused,
+              model.library,
+              false,
+              new FourierIdle(),
+              model.fourier_n,
+              false,
+            ),
+            clear_drawing(),
+          ];
+        }
+      } else {
+        let $2 = fourier_session_kept(model.fourier_phase);
+        if ($2) {
+          return [
+            new Model(
+              model.source,
+              model.code_open,
+              msg,
+              model.auto_reset,
+              model.shape_slider,
+              model.speed,
+              model.paused,
+              model.library,
+              false,
+              model.fourier_phase,
+              model.fourier_n,
+              model.fourier_reanalyze,
+            ),
+            $effect.none(),
+          ];
+        } else {
+          return [
+            new Model(
+              model.source,
+              model.code_open,
+              msg,
+              model.auto_reset,
+              model.shape_slider,
+              model.speed,
+              model.paused,
+              model.library,
+              model.fourier_mode,
+              model.fourier_phase,
+              model.fourier_n,
+              model.fourier_reanalyze,
+            ),
+            $effect.none(),
+          ];
+        }
+      }
+    } else {
+      let $1 = fourier_session_kept(model.fourier_phase);
+      if ($1) {
+        return [
+          new Model(
+            model.source,
+            model.code_open,
+            msg,
+            model.auto_reset,
+            model.shape_slider,
+            model.speed,
+            model.paused,
+            model.library,
+            false,
+            model.fourier_phase,
+            model.fourier_n,
+            model.fourier_reanalyze,
+          ),
+          $effect.none(),
+        ];
+      } else {
+        return [
+          new Model(
+            model.source,
+            model.code_open,
+            msg,
+            model.auto_reset,
+            model.shape_slider,
+            model.speed,
+            model.paused,
+            model.library,
+            false,
+            new FourierIdle(),
+            model.fourier_n,
+            false,
+          ),
+          clear_drawing(),
+        ];
+      }
+    }
   }
 }
 
@@ -382,6 +837,21 @@ function parse_rate(text) {
     if ($1 instanceof Ok) {
       let n = $1[0];
       return new Ok($int.to_float(n));
+    } else {
+      return new Error(undefined);
+    }
+  }
+}
+
+function parse_slider_int(text) {
+  let $ = $int.parse(text);
+  if ($ instanceof Ok) {
+    return $;
+  } else {
+    let $1 = $float.parse(text);
+    if ($1 instanceof Ok) {
+      let n = $1[0];
+      return new Ok($float.truncate(n));
     } else {
       return new Error(undefined);
     }
@@ -404,7 +874,7 @@ function persist(library) {
   return $effect.from((_) => { return $data.save(library); });
 }
 
-function open_drawing(model, name, source, auto_reset) {
+function open_drawing(model, name, source, _) {
   let _block;
   let _pipe = model.library;
   let _pipe$1 = $data.put(_pipe, name, source);
@@ -419,10 +889,12 @@ function open_drawing(model, name, source, auto_reset) {
     model.speed,
     model.paused,
     library,
-    model.fourier_mode,
-    model.fourier_phase,
+    false,
+    new FourierIdle(),
+    model.fourier_n,
+    model.fourier_reanalyze,
   );
-  let $ = apply_source(model$1, auto_reset);
+  let $ = apply_source(model$1, new Commit());
   let model$2;
   let eval$;
   model$2 = $[0];
@@ -455,8 +927,10 @@ export function update(model, msg) {
         library,
         model.fourier_mode,
         model.fourier_phase,
+        model.fourier_n,
+        model.fourier_reanalyze,
       ),
-      model.auto_reset,
+      new Edit(model.auto_reset),
     );
     let model$1;
     let eval$;
@@ -476,11 +950,13 @@ export function update(model, msg) {
         model.library,
         model.fourier_mode,
         model.fourier_phase,
+        model.fourier_n,
+        model.fourier_reanalyze,
       ),
       $effect.none(),
     ];
   } else if (msg instanceof ResetAnimation) {
-    return [model, $effect.from((_) => { return $render.reset_clock(); })];
+    return apply_source(model, new Commit());
   } else if (msg instanceof SetAutoReset) {
     let on = msg[0];
     return [
@@ -495,6 +971,8 @@ export function update(model, msg) {
         model.library,
         model.fourier_mode,
         model.fourier_phase,
+        model.fourier_n,
+        model.fourier_reanalyze,
       ),
       $effect.none(),
     ];
@@ -514,6 +992,8 @@ export function update(model, msg) {
           model.library,
           model.fourier_mode,
           model.fourier_phase,
+          model.fourier_n,
+          model.fourier_reanalyze,
         );
         return [model$1, apply_speed(model$1)];
       } else {
@@ -531,6 +1011,8 @@ export function update(model, msg) {
         model.library,
         model.fourier_mode,
         model.fourier_phase,
+        model.fourier_n,
+        model.fourier_reanalyze,
       );
       return [model$1, apply_speed(model$1)];
     }
@@ -546,49 +1028,32 @@ export function update(model, msg) {
       model.library,
       model.fourier_mode,
       model.fourier_phase,
+      model.fourier_n,
+      model.fourier_reanalyze,
     );
     return [model$1, apply_speed(model$1)];
   } else if (msg instanceof SetShapeSlider) {
     let text = msg[0];
-    let $ = $int.parse(text);
+    let $ = parse_slider_int(text);
     if ($ instanceof Ok) {
       let n = $[0];
-      let $1 = model.fourier_mode;
-      if ($1) {
-        let n$1 = $int.clamp(n, 1, 100);
-        let model$1 = new Model(
+      return apply_source(
+        new Model(
           model.source,
           model.code_open,
           model.error,
           model.auto_reset,
-          n$1,
+          $int.clamp(n, 0, 100),
           model.speed,
           model.paused,
           model.library,
           model.fourier_mode,
           model.fourier_phase,
-        );
-        return [
-          model$1,
-          $effect.from((_) => { return $render.set_fourier_circle_count(n$1); }),
-        ];
-      } else {
-        return apply_source(
-          new Model(
-            model.source,
-            model.code_open,
-            model.error,
-            model.auto_reset,
-            $int.clamp(n, 0, 100),
-            model.speed,
-            model.paused,
-            model.library,
-            model.fourier_mode,
-            model.fourier_phase,
-          ),
-          false,
-        );
-      }
+          model.fourier_n,
+          model.fourier_reanalyze,
+        ),
+        new Slider(),
+      );
     } else {
       return [model, $effect.none()];
     }
@@ -608,6 +1073,8 @@ export function update(model, msg) {
         model.library,
         model.fourier_mode,
         model.fourier_phase,
+        model.fourier_n,
+        model.fourier_reanalyze,
       );
       return [model$1, apply_speed(model$1)];
     } else {
@@ -660,13 +1127,15 @@ export function update(model, msg) {
       model.library,
       model.fourier_mode,
       new FourierAwaiting(),
+      model.fourier_n,
+      model.fourier_reanalyze,
     );
     return [
       model$1,
       $effect.from(
         (dispatch) => {
           $render.set_speed(0.0);
-          $render.set_fourier_circle_count(model$1.shape_slider);
+          $render.set_fourier_circle_count(model$1.fourier_n);
           return $render.begin_sketch(
             () => { return dispatch(new FourierStrokeDone()); },
           );
@@ -686,6 +1155,8 @@ export function update(model, msg) {
         model.library,
         model.fourier_mode,
         new FourierStroked(),
+        model.fourier_n,
+        model.fourier_reanalyze,
       ),
       $effect.none(),
     ];
@@ -701,6 +1172,8 @@ export function update(model, msg) {
       model.library,
       model.fourier_mode,
       new FourierIdle(),
+      model.fourier_n,
+      false,
     );
     return [
       model$1,
@@ -713,6 +1186,7 @@ export function update(model, msg) {
     ];
   } else if (msg instanceof FourierAnalyze) {
     let $ = model.fourier_phase;
+    let $1 = model.fourier_reanalyze;
     if ($ instanceof FourierStroked) {
       let model$1 = new Model(
         model.source,
@@ -721,16 +1195,49 @@ export function update(model, msg) {
         model.auto_reset,
         model.shape_slider,
         model.speed,
-        model.paused,
+        true,
         model.library,
         model.fourier_mode,
         new FourierAnalyzing(),
+        model.fourier_n,
+        false,
       );
       return [
         model$1,
         $effect.from(
           (dispatch) => {
-            $render.set_fourier_circle_count(model$1.shape_slider);
+            $render.prepare_reanalyze();
+            $render.set_fourier_circle_count(model$1.fourier_n);
+            $render.set_speed(0.0);
+            return $render.analyze_sketch(
+              (_) => { return undefined; },
+              () => { return dispatch(new FourierAnalyzed()); },
+            );
+          },
+        ),
+      ];
+    } else if ($ instanceof FourierReady && $1) {
+      let model$1 = new Model(
+        model.source,
+        model.code_open,
+        model.error,
+        model.auto_reset,
+        model.shape_slider,
+        model.speed,
+        true,
+        model.library,
+        model.fourier_mode,
+        new FourierAnalyzing(),
+        model.fourier_n,
+        false,
+      );
+      return [
+        model$1,
+        $effect.from(
+          (dispatch) => {
+            $render.prepare_reanalyze();
+            $render.set_fourier_circle_count(model$1.fourier_n);
+            $render.set_speed(0.0);
             return $render.analyze_sketch(
               (_) => { return undefined; },
               () => { return dispatch(new FourierAnalyzed()); },
@@ -741,7 +1248,7 @@ export function update(model, msg) {
     } else {
       return [model, $effect.none()];
     }
-  } else {
+  } else if (msg instanceof FourierAnalyzed) {
     return [
       new Model(
         model.source,
@@ -754,11 +1261,37 @@ export function update(model, msg) {
         model.library,
         model.fourier_mode,
         new FourierReady(),
+        model.fourier_n,
+        false,
       ),
       $effect.from(
         (_) => {
           $render.reset_clock();
           return $render.set_speed(0.0);
+        },
+      ),
+    ];
+  } else {
+    let model$1 = new Model(
+      model.source,
+      model.code_open,
+      model.error,
+      model.auto_reset,
+      model.shape_slider,
+      model.speed,
+      false,
+      model.library,
+      model.fourier_mode,
+      new FourierReady(),
+      model.fourier_n,
+      false,
+    );
+    return [
+      model$1,
+      $effect.from(
+        (_) => {
+          $render.reset_clock();
+          return $render.set_speed(model$1.speed);
         },
       ),
     ];
@@ -789,22 +1322,17 @@ function view_sliders(model) {
           $html.input(
             toList([
               $attr.type_("range"),
-              $attr.min(
-                (() => {
-                  let $ = model.fourier_mode;
-                  if ($) {
-                    return "1";
-                  } else {
-                    return "0";
-                  }
-                })(),
-              ),
+              $attr.min("0"),
               $attr.max("100"),
               $attr.step("1"),
               $attr.value($int.to_string(model.shape_slider)),
               $attr.attribute("data-test-id", "shape-slider"),
               $event.on_input((var0) => { return new SetShapeSlider(var0); }),
             ]),
+          ),
+          $html.span(
+            toList([$attr.class$("slider-value")]),
+            toList([$html.text($int.to_string(model.shape_slider))]),
           ),
         ]),
       ),
@@ -1070,22 +1598,45 @@ function view_fourier_controls(model) {
         ]),
       );
     } else {
-      return $html.div(
-        toList([$attr.class$("fourier-actions split")]),
-        toList([
-          $html.button(
-            toList([
-              $attr.class$("icon-btn"),
-              $event.on_click(new FourierRedraw()),
-            ]),
-            toList([$html.text("Redraw")]),
-          ),
-          $html.span(
-            toList([$attr.class$("fourier-analyzed")]),
-            toList([$html.text("Analyzed, press Play")]),
-          ),
-        ]),
-      );
+      let $2 = model.fourier_reanalyze;
+      if ($2) {
+        return $html.div(
+          toList([$attr.class$("fourier-actions split")]),
+          toList([
+            $html.button(
+              toList([
+                $attr.class$("icon-btn"),
+                $event.on_click(new FourierRedraw()),
+              ]),
+              toList([$html.text("Redraw")]),
+            ),
+            $html.button(
+              toList([
+                $attr.class$("icon-btn"),
+                $event.on_click(new FourierAnalyze()),
+              ]),
+              toList([$html.text("Analyze")]),
+            ),
+          ]),
+        );
+      } else {
+        return $html.div(
+          toList([$attr.class$("fourier-actions split")]),
+          toList([
+            $html.button(
+              toList([
+                $attr.class$("icon-btn"),
+                $event.on_click(new FourierRedraw()),
+              ]),
+              toList([$html.text("Redraw")]),
+            ),
+            $html.span(
+              toList([$attr.class$("fourier-analyzed")]),
+              toList([$html.text("Analyzed, press Play")]),
+            ),
+          ]),
+        );
+      }
     }
   } else {
     return $element.none();
@@ -1161,15 +1712,15 @@ export function main() {
       "let_assert",
       FILEPATH,
       "app",
-      676,
+      897,
       "main",
       "Pattern match failed, no pattern matched the value.",
       {
         value: $,
-        start: 18856,
-        end: 18905,
-        pattern_start: 18867,
-        pattern_end: 18872
+        start: 25735,
+        end: 25784,
+        pattern_start: 25746,
+        pattern_end: 25751
       }
     )
   }

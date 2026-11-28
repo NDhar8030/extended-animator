@@ -3,6 +3,17 @@
 
 pub const all = [
   #(
+    "fourier_circles",
+    "fn draw(shape_slider: Int) -> List(Path) {
+  self_draw_circles(10 + shape_slider / 10)
+}
+
+fn self_draw_circles(n_circles: Int) -> List(Path) {
+  FourierCircles(SelfDraw(), n_circles)
+}
+",
+  ),
+  #(
     "fan",
     "fn draw(shape_slider: Int) -> List(Path) {
   fan(30, Point(-200, -200))

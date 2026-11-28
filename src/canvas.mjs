@@ -382,7 +382,23 @@ export function setSketchOpacity(o) {
 }
 
 export function setFourierCircleCount(n) {
-  circleCount = Math.max(1, Math.min(100, n | 0));
+  circleCount = Math.max(1, Math.min(256, n | 0));
+}
+
+/// Keep the saved stroke, hide epicycles, and show the sketch again so the user
+/// can re-run Analyze after a code change without redrawing.
+export function prepareReanalyze() {
+  analyzeCancel += 1;
+  detachSketch();
+  sketching = false;
+  onStrokeDone = null;
+  fourier = null;
+  clearTrailBuffer();
+  clock = 0;
+  drawing = { paths: [], endClock: 0 };
+  mode = "sketch";
+  sketchOpacity = sketchPts.length >= 2 ? 1 : 0;
+  ensureLoop();
 }
 
 export function analyzeSketch(onProgress, onDone) {
@@ -416,6 +432,7 @@ export function analyzeSketch(onProgress, onDone) {
       clock = 0;
       mode = "fourier";
       drawing = { paths: [], endClock: 80 };
+      // Keep sketchPts so a later code edit can re-analyze the same stroke.
       sketchOpacity = 0;
       onProgress(1);
       onDone();
