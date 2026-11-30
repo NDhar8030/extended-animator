@@ -220,28 +220,28 @@ class Commit extends $CustomType {}
 
 const default_speed = 1.0;
 
-const path_color = "#d4c5a0";
+const path_color = "#4287f5";
 
 /**
  * Your app's public address, once you've deployed it in Problem 13, such as
  * "https://your-username.github.io/animator/".
  */
-export const public_url = "";
+export const public_url = "https://ndhar8030.github.io/extended-animator/";
 
 /**
  * Set to True if you would like your app's URL included in the course gallery.
  */
-export const include_app_in_gallery = false;
+export const include_app_in_gallery = true;
 
 /**
  * A link to your video from Problem 14, which anyone with the link can watch.
  */
-export const video_url = "";
+export const video_url = "https://drive.google.com/file/d/1AMM78RUlTeXkuOvK6FSSakgrDdWjWpgD/view?usp=sharing";
 
 /**
  * Set to True if you would like your video included in the course gallery.
  */
-export const include_video_in_gallery = false;
+export const include_video_in_gallery = true;
 
 export function init(_) {
   let library = $data.load();
@@ -1717,10 +1717,10 @@ export function main() {
       "Pattern match failed, no pattern matched the value.",
       {
         value: $,
-        start: 25735,
-        end: 25784,
-        pattern_start: 25746,
-        pattern_end: 25751
+        start: 25861,
+        end: 25910,
+        pattern_start: 25872,
+        pattern_end: 25877
       }
     )
   }

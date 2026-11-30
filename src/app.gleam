@@ -31,18 +31,18 @@ pub type FourierPhase {
 
 /// Your app's public address, once you've deployed it in Problem 13, such as
 /// "https://your-username.github.io/animator/".
-pub const public_url = ""
+pub const public_url = "https://ndhar8030.github.io/extended-animator/"
 
 /// Set to True if you would like your app's URL included in the course gallery.
-pub const include_app_in_gallery = False
+pub const include_app_in_gallery = True
 
 /// A link to your video from Problem 14, which anyone with the link can watch.
-pub const video_url = ""
+pub const video_url = "https://drive.google.com/file/d/1AMM78RUlTeXkuOvK6FSSakgrDdWjWpgD/view?usp=sharing"
 
 /// Set to True if you would like your video included in the course gallery.
-pub const include_video_in_gallery = False
+pub const include_video_in_gallery = True
 
-const path_color = "#d4c5a0"
+const path_color = "#4287f5"
 
 const default_speed = 1.0
 
